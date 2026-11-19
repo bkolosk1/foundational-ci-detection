@@ -216,7 +216,7 @@ class FoundationalClassifier:
 
         elif self.model_type in ('knn3', 'knn5', 'knn7'):
             from sklearn.neighbors import KNeighborsClassifier
-            self.model = KNeighborsClassifier(n_neighbors=int(self.model_type[3:]))
+            self.model = KNeighborsClassifier(n_neighbors=int(self.model_type[3:]), metric='cosine')
             self.model.fit(X, y)
 
         else:
