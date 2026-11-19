@@ -6,12 +6,21 @@ Classifies cognitive impairment (MCI/patient vs. HC/control) from picture-descri
 transcripts across four languages, comparing three families of methods under one
 Leave-One-Out (LOO) and episodic few-shot protocol:
 
-1. **Classical / gradient-boosting ML** on expert linguistic features (LR, RF, LightGBM)
-2. **Tabular foundation models** on text embeddings and fusion (TabPFN, RealMLP)
+1. **Classical / gradient-boosting ML** (LR, RF, LightGBM, SVM linear/RBF, kNN with k=3/5/7)
+2. **Tabular foundation models** (TabPFN, RealMLP)
 3. **Prompted LLMs** as zero-/few-shot classifiers (gpt-oss-20b, medgemma-27b)
 
-Representations: 11 expert linguistic features, frozen transcript embeddings, and
-early / late fusion of the two.
+Every tabular model is run on 11 expert linguistic features, frozen transcript
+embeddings, and early / late fusion of the two.
+
+> **Correction (November 2026).** The first release computed EmbeddingGemma
+> embeddings incorrectly: it took the first-token hidden state instead of the
+> model's sentence-transformers pooling, which gives nearly the same vector for
+> every transcript, and `transformers` 4.56.x additionally returns wrong
+> EmbeddingGemma outputs. All embedding and fusion results, including the earlier
+> Slovene 0.852, were affected; features-only results were not. The code now
+> encodes through `SentenceTransformer` and requires `transformers>=5.23` and
+> `sentence-transformers>=6.3`. The key results below are from the corrected code.
 
 ## Dataset
 
@@ -30,7 +39,7 @@ syntactic complexity, mean word frequency).
 Precomputed transcript embeddings are shipped under `data/` so the tabular pipeline
 runs **without a GPU** (and without the raw transcripts):
 
-- `data/google_embeddinggemma-300m_*.npy` — `google/embeddinggemma-300m` (768-d)
+- `data/google_embeddinggemma-300m_*.npy` — `google/embeddinggemma-300m` (768-d); the cache from the first release is invalid (see Correction above)
 - `data/paraphrase-multilingual-MiniLM-L12-v2_*.npy` — MiniLM (384-d)
 
 > **Raw transcripts are not distributed here.** The English data derives from the
@@ -65,6 +74,11 @@ python comprehensive_evaluation.py \
     --embedding google/embeddinggemma-300m \
     --models tabpfn realmlp --n_runs 3 --device cuda
 
+# Classical baselines, LOO only
+python comprehensive_evaluation.py \
+    --embedding google/embeddinggemma-300m \
+    --models lr rf lgbm svm_linear svm_rbf knn3 knn5 knn7 --loo_only --device cpu
+
 # CPU-friendly single model / language (uses shipped embedding cache)
 python comprehensive_evaluation.py \
     --embedding google/embeddinggemma-300m \
@@ -73,6 +87,8 @@ python comprehensive_evaluation.py \
 
 Embeddings are auto-loaded from `data/<sanitized_model>_<dataset>.npy` if present,
 else computed and cached there. Results → `comprehensive_results/<timestamp>/`.
+Features and embeddings are median-imputed and standardised inside every fold;
+`--no_scale` skips the standardisation. `--data_path` points at a different CSV.
 
 On a SLURM cluster, `slurm_eval.sh` runs the 4-language × 2-model array inside the
 container (`sbatch slurm_eval.sh`).
@@ -97,8 +113,9 @@ Results → `online_eval_output/<timestamp>/`.
 
 ### 3. Aggregate into paper tables — `aggregate_results.py`
 
-Merges the ML (`comprehensive_results/`) and LLM (`online_eval_output/`) runs into
-the tables/figures under `results/final_tables/`.
+Merges the ML (`comprehensive_results/`, searched at any depth, one run per model
+and language) and LLM (`online_eval_output/`) runs into the tables/figures under
+`results/final_tables/`.
 
 ```bash
 python aggregate_results.py
@@ -124,15 +141,18 @@ redistributed here.
 
 ## Key results (Macro-F1, LOO)
 
+Mean over 3 runs, with standardisation. SVM and kNN were not run on Mandarin.
+
 | Language | Best approach | Macro-F1 |
 |----------|---------------|----------|
-| English  | TabPFN, late fusion (emb + feat) | 0.816 |
-| Korean   | LR, late fusion (emb + feat)     | 0.805 |
-| Slovene  | LR / tabular on embeddings       | 0.852 |
-| Mandarin | tabular on features              | ~0.71 |
+| English  | LR, late fusion (SVM-RBF on embeddings: 0.910; TabPFN late fusion: 0.891) | 0.910 |
+| Korean   | TabPFN, late fusion | 0.896 |
+| Slovene  | TabPFN, early fusion | 0.770 |
+| Mandarin | TabPFN, late fusion | 0.694 |
 
-Supervised tabular models with linguistic features and fusion outperform prompted
-LLM zero-shot by roughly +0.18 to +0.26 Macro-F1 per language.
+Supervised tabular models outperform prompted LLM zero-shot by +0.17 (Slovene) to
++0.33 (English) Macro-F1. Embeddings alone are the strongest single input in English,
+Korean and Slovene; fusion with the linguistic features adds most in Slovene.
 
 ## Citation
 
