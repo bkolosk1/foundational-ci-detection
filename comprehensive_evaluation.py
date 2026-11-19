@@ -209,6 +209,16 @@ class FoundationalClassifier:
             self.model = LGBMClassifier(n_estimators=100, min_child_samples=2, random_state=42, verbose=-1)
             self.model.fit(X, y)
 
+        elif self.model_type in ('svm_linear', 'svm_rbf'):
+            from sklearn.svm import SVC
+            self.model = SVC(kernel=self.model_type.split('_')[1], probability=True, random_state=42)
+            self.model.fit(X, y)
+
+        elif self.model_type in ('knn3', 'knn5', 'knn7'):
+            from sklearn.neighbors import KNeighborsClassifier
+            self.model = KNeighborsClassifier(n_neighbors=int(self.model_type[3:]))
+            self.model.fit(X, y)
+
         else:
             raise ValueError(f"Unknown model type: {self.model_type}")
 
@@ -224,6 +234,7 @@ class FoundationalClassifier:
 # ---------------------------------------------------------------------------
 
 USE_SCALER = True  # set by --no_scale
+LOO_ONLY = False  # set by --loo_only
 
 
 def preprocess(X_train: np.ndarray, X_test: np.ndarray):
@@ -662,7 +673,7 @@ def evaluate_language(language: str, df: pd.DataFrame, embeddings: np.ndarray,
         # ------------------------------------------------------------------
         # Few-shot
         # ------------------------------------------------------------------
-        for k in [1, 2, 3, 5]:
+        for k in ([] if LOO_ONLY else [1, 2, 3, 5]):
             print(f"\n[Few-shot k={k}] Embeddings")
             try:
                 metrics = run_fewshot_evaluation(X_emb, y, model_type, k=k,
@@ -759,7 +770,7 @@ def main():
                         help='Root output directory')
     parser.add_argument('--models', type=str, nargs='+',
                         default=['tabpfn', 'realmlp'],
-                        help='Models to evaluate: tabpfn, tabicl, realmlp, lr, rf, lgbm')
+                        help='Models to evaluate: tabpfn, tabicl, realmlp, lr, rf, lgbm, svm_linear, svm_rbf, knn3, knn5, knn7')
     parser.add_argument('--languages', type=str, nargs='+', default=None,
                         help='Filter to specific languages (e.g. --languages slovene english)')
     parser.add_argument('--precomputed_embeddings', type=str, default=None,
@@ -773,9 +784,11 @@ def main():
                         help='Features CSV (needs transcript_patient to compute embeddings)')
     parser.add_argument('--no_scale', action='store_true',
                         help='Skip StandardScaler (median imputation only)')
+    parser.add_argument('--loo_only', action='store_true', help='Skip the few-shot evaluations')
     args = parser.parse_args()
-    global USE_SCALER
+    global USE_SCALER, LOO_ONLY
     USE_SCALER = not args.no_scale
+    LOO_ONLY = args.loo_only
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     output_dir = Path(args.output_dir) / timestamp
