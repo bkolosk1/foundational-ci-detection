@@ -206,7 +206,7 @@ class FoundationalClassifier:
 
         elif self.model_type == 'lgbm':
             from lightgbm import LGBMClassifier
-            self.model = LGBMClassifier(n_estimators=100, random_state=42, verbose=-1)
+            self.model = LGBMClassifier(n_estimators=100, min_child_samples=2, random_state=42, verbose=-1)
             self.model.fit(X, y)
 
         else:
