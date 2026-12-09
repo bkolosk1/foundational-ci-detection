@@ -20,25 +20,20 @@ From: python:3.12-slim
     uv venv --python 3.12 /opt/venv
     . /opt/venv/bin/activate
     
-    # Install packages with uv
-    uv pip install --no-cache-dir \
-        vllm --torch-backend=auto \
-        pandas \
-        scikit-learn \
+    # Install everything in one resolve so vLLM is chosen to fit the pinned stack.
+    # Tabular pins match uv.lock. transformers>=5.23 is required: 4.56.x gives wrong EmbeddingGemma embeddings.
+    uv pip install --no-cache-dir --torch-backend=auto --exclude-newer 2026-11-14 \
+        vllm \
+        tabpfn==6.3.1 \
+        pytabkit==1.7.3 \
+        lightgbm==4.6.0 \
+        scikit-learn==1.7.2 \
+        sentence-transformers==6.3.0 \
+        transformers==5.23.0 \
+        pandas==2.3.3 \
         numpy \
-        tqdm
-
-    # Install TabPFN (from PriorLabs)
-    uv pip install --no-cache-dir tabpfn
-
-    # Install pytabkit (includes RealMLP, TabICL, etc.)
-    uv pip install --no-cache-dir pytabkit
-
-    # Install lazypredict for quick model benchmarking
-    uv pip install --no-cache-dir lazypredict
-
-    # Install sentence-transformers for text embeddings
-    uv pip install --no-cache-dir sentence-transformers
+        tqdm \
+        lazypredict
 
 %environment
     export LC_ALL=C.UTF-8
@@ -58,4 +53,5 @@ From: python:3.12-slim
     python -c "from tabpfn import TabPFNClassifier; print('TabPFN OK')"
     python -c "from pytabkit import RealMLP_TD_Classifier; print('pytabkit OK')"
     python -c "import lazypredict; print('lazypredict OK')"
+    python -c "import lightgbm; print('lightgbm OK')"
     python -c "from sentence_transformers import SentenceTransformer; print('sentence-transformers OK')"

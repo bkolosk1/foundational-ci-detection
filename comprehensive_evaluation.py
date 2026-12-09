@@ -117,36 +117,15 @@ class EmbeddingGenerator:
         self._load_model()
 
     def _load_model(self):
+        # EmbeddingGemma must go through sentence-transformers so its mean pooling + Dense + Normalize head is applied. The previous raw-transformers path took last_hidden_state[:, 0] (the <bos> token), which is the same vector for every input.
+        from sentence_transformers import SentenceTransformer
+        self.model = SentenceTransformer(self.model_name, device=self.device)
         if 'embeddinggemma' in self.model_name.lower():
-            from transformers import AutoTokenizer, AutoModel
-            import torch
-            self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
-            self.model = AutoModel.from_pretrained(self.model_name).to(self.device)
-            self.model.eval()
-            self.model_type = 'gemma'
-        else:
-            from sentence_transformers import SentenceTransformer
-            self.model = SentenceTransformer(self.model_name, device=self.device)
-            self.model_type = 'sentence_transformer'
+            self.model.max_seq_length = 2048
+        self.model_type = 'sentence_transformer'
 
     def encode(self, texts: list) -> np.ndarray:
-        if self.model_type == 'gemma':
-            import torch
-            embeddings = []
-            batch_size = 16
-            for i in tqdm(range(0, len(texts), batch_size), desc="Encoding with Gemma"):
-                batch = texts[i:i + batch_size]
-                inputs = self.tokenizer(
-                    batch, return_tensors='pt', padding=True,
-                    truncation=True, max_length=512
-                ).to(self.device)
-                with torch.no_grad():
-                    outputs = self.model(**inputs)
-                    batch_emb = outputs.last_hidden_state[:, 0, :].cpu().numpy()
-                embeddings.append(batch_emb)
-            return np.vstack(embeddings)
-        else:
-            return self.model.encode(texts, show_progress_bar=True)
+        return self.model.encode(texts, batch_size=32, show_progress_bar=True, convert_to_numpy=True)
 
 
 def load_or_compute_embeddings(embedding_model: str, df: pd.DataFrame,
@@ -227,7 +206,17 @@ class FoundationalClassifier:
 
         elif self.model_type == 'lgbm':
             from lightgbm import LGBMClassifier
-            self.model = LGBMClassifier(n_estimators=100, random_state=42, verbose=-1)
+            self.model = LGBMClassifier(n_estimators=100, min_child_samples=2, random_state=42, verbose=-1)
+            self.model.fit(X, y)
+
+        elif self.model_type in ('svm_linear', 'svm_rbf'):
+            from sklearn.svm import SVC
+            self.model = SVC(kernel=self.model_type.split('_')[1], probability=True, random_state=42)
+            self.model.fit(X, y)
+
+        elif self.model_type in ('knn3', 'knn5', 'knn7'):
+            from sklearn.neighbors import KNeighborsClassifier
+            self.model = KNeighborsClassifier(n_neighbors=int(self.model_type[3:]), metric='cosine')
             self.model.fit(X, y)
 
         else:
@@ -244,11 +233,18 @@ class FoundationalClassifier:
 # Preprocessing helpers
 # ---------------------------------------------------------------------------
 
+USE_SCALER = True  # set by --no_scale
+LOO_ONLY = False  # set by --loo_only
+
+
 def preprocess(X_train: np.ndarray, X_test: np.ndarray):
-    """Impute then standardize; fit on train only."""
+    """Impute then (optionally) standardize; fit on train only."""
     imp = SimpleImputer(strategy='median')
     X_train = imp.fit_transform(X_train)
     X_test = imp.transform(X_test)
+
+    if not USE_SCALER:
+        return X_train, X_test
 
     sc = StandardScaler()
     X_train = sc.fit_transform(X_train)
@@ -447,7 +443,8 @@ def run_fewshot_evaluation(X: np.ndarray, y: np.ndarray, model_type: str,
                 proba = clf.predict_proba(X_test_p)
                 episode_preds.append(int(pred))
                 episode_probas.append(safe_proba(proba))
-            except Exception:
+            except Exception as e:
+                print(f"  Error in few-shot episode: {e}")
                 continue
 
         if episode_preds:
@@ -512,7 +509,8 @@ def run_fewshot_early_fusion(X_emb: np.ndarray, X_feat: np.ndarray, y: np.ndarra
                 proba = clf.predict_proba(X_test_ep)
                 episode_preds.append(int(pred))
                 episode_probas.append(safe_proba(proba))
-            except Exception:
+            except Exception as e:
+                print(f"  Error in few-shot episode: {e}")
                 continue
 
         if episode_preds:
@@ -579,7 +577,8 @@ def run_fewshot_late_fusion(X_emb: np.ndarray, X_feat: np.ndarray, y: np.ndarray
                 fused = (p_emb + p_feat) / 2.0
                 episode_preds.append(int(fused >= 0.5))
                 episode_probas.append(fused)
-            except Exception:
+            except Exception as e:
+                print(f"  Error in few-shot episode: {e}")
                 continue
 
         if episode_preds:
@@ -674,7 +673,7 @@ def evaluate_language(language: str, df: pd.DataFrame, embeddings: np.ndarray,
         # ------------------------------------------------------------------
         # Few-shot
         # ------------------------------------------------------------------
-        for k in [1, 2, 3, 5]:
+        for k in ([] if LOO_ONLY else [1, 2, 3, 5]):
             print(f"\n[Few-shot k={k}] Embeddings")
             try:
                 metrics = run_fewshot_evaluation(X_emb, y, model_type, k=k,
@@ -771,7 +770,7 @@ def main():
                         help='Root output directory')
     parser.add_argument('--models', type=str, nargs='+',
                         default=['tabpfn', 'realmlp'],
-                        help='Models to evaluate: tabpfn, tabicl, realmlp, lr, rf, lgbm')
+                        help='Models to evaluate: tabpfn, tabicl, realmlp, lr, rf, lgbm, svm_linear, svm_rbf, knn3, knn5, knn7')
     parser.add_argument('--languages', type=str, nargs='+', default=None,
                         help='Filter to specific languages (e.g. --languages slovene english)')
     parser.add_argument('--precomputed_embeddings', type=str, default=None,
@@ -781,7 +780,15 @@ def main():
                             '<sanitized_model>_<dataset_stem>.npy next to the data '
                             'file and generates/saves it if missing.'
                         ))
+    parser.add_argument('--data_path', type=str, default=DATA_PATH,
+                        help='Features CSV (needs transcript_patient to compute embeddings)')
+    parser.add_argument('--no_scale', action='store_true',
+                        help='Skip StandardScaler (median imputation only)')
+    parser.add_argument('--loo_only', action='store_true', help='Skip the few-shot evaluations')
     args = parser.parse_args()
+    global USE_SCALER, LOO_ONLY
+    USE_SCALER = not args.no_scale
+    LOO_ONLY = args.loo_only
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     output_dir = Path(args.output_dir) / timestamp
@@ -798,7 +805,7 @@ def main():
 
     # Load data
     print("\nLoading data...")
-    df = pd.read_csv(DATA_PATH)
+    df = pd.read_csv(args.data_path)
     print(f"Total samples: {len(df)}")
     df['binary_label'] = df['class'].apply(
         lambda x: 1 if str(x).lower() in ['mci', 'patient'] else 0
@@ -810,7 +817,7 @@ def main():
         embeddings = np.load(args.precomputed_embeddings)
         print(f"  Embedding shape: {embeddings.shape}")
     else:
-        embeddings = load_or_compute_embeddings(args.embedding, df, DATA_PATH, args.device)
+        embeddings = load_or_compute_embeddings(args.embedding, df, args.data_path, args.device)
 
     # Save run config
     config = {
@@ -821,6 +828,9 @@ def main():
         'timestamp': timestamp,
         'embedding_dim': int(embeddings.shape[1]),
         'late_fusion_strategy': 'separate_models_averaged_probability',
+        'standard_scaler': USE_SCALER,
+        'data_path': args.data_path,
+        'languages': list(args.languages) if args.languages else None,
     }
     with open(output_dir / "config.json", 'w') as f:
         json.dump(config, f, indent=2)

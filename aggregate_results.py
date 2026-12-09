@@ -20,8 +20,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-OUT = Path("final_tables")
-OUT.mkdir(exist_ok=True)
+OUT = Path("results/final_tables")
+OUT.mkdir(parents=True, exist_ok=True)
 
 LANGUAGES = ["english", "korean", "mandarin", "slovene"]
 METRIC    = "Macro_F1"
@@ -33,6 +33,8 @@ BAL_ACC   = "Balanced_Accuracy"
 
 def load_best_llm_run(base_dir: str, model_short: str) -> pd.DataFrame:
     base = Path(base_dir)
+    if not base.exists():
+        return pd.DataFrame()
     best_df, best_rows = None, 0
     for d in sorted(base.iterdir()):
         csv = d / "all_results.csv"
@@ -68,27 +70,37 @@ if not llm_df.empty:
 # ════════════════════════════════════════════════════════════════════════════
 
 def load_best_ml_run(base_dir: str, model_type: str) -> pd.DataFrame:
+    """Collect results for one model from every run directory under base_dir (any depth).
+
+    comprehensive_evaluation.py writes <output_dir>/<timestamp>/all_results.csv, and SLURM
+    array jobs typically run one language per job, so a model's results are spread over
+    several directories. For each language keep the run with the most rows; on a tie the later path wins
+    (timestamped run directories sort chronologically).
+    """
     base = Path(base_dir)
-    best_df, best_rows = None, 0
-    for d in sorted(base.iterdir()):
-        csv = d / "all_results.csv"
-        cfg = d / "config.json"
-        if not csv.exists() or not cfg.exists():
+    if not base.exists():
+        return pd.DataFrame()
+    best = {}
+    for csv in sorted(base.rglob("all_results.csv")):
+        cfg = csv.parent / "config.json"
+        if not cfg.exists():
             continue
         try:
             c = json.load(open(cfg))
-            if model_type not in c.get("models", []):
-                continue
-            df = pd.read_csv(csv)
-            df = df[df["Model"] == model_type]
-            if len(df) > best_rows:
-                best_df, best_rows = df, len(df)
-        except Exception:
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"  skipping {cfg}: {e}")
             continue
-    return best_df if best_df is not None else pd.DataFrame()
+        if model_type not in c.get("models", []):
+            continue
+        df = pd.read_csv(csv)
+        df = df[df["Model"] == model_type]
+        for lang, sub in df.groupby(df["Language"].str.lower()):
+            if lang not in best or len(sub) >= len(best[lang]):
+                best[lang] = sub
+    return pd.concat(best.values(), ignore_index=True) if best else pd.DataFrame()
 
 
-ML_MODELS = ["lr", "rf", "lgbm", "tabpfn", "realmlp"]
+ML_MODELS = ["lr", "rf", "lgbm", "tabpfn", "realmlp", "svm_linear", "svm_rbf", "knn3", "knn5", "knn7"]
 ml_frames = []
 for m in ML_MODELS:
     df = load_best_ml_run("comprehensive_results", m)

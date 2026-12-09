@@ -15,11 +15,11 @@ dependencies = [
     "python-dotenv>=1.0.0",
     "pytabkit[models]>=1.7.3",
     "scikit-learn>=1.7.2",
-    "sentence-transformers>=3.0.0",
+    "sentence-transformers>=6.3.0",
     "tabpfn>=6.3.1",
     "textgrid>=1.6.1",
     "torchaudio>=2.8.0",
     "tqdm>=4.67.1",
-    "transformers>=4.56.2",
+    "transformers>=5.23.0",
     "typing-extensions>=4.15.0",
 ]
